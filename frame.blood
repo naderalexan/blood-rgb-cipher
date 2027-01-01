@@ -1,0 +1,124 @@
+namespace bst
+
+/// Caller supplies two bijections of 0..255, a zero-based byte permutation,
+/// interleaved channel masks and the final mask. Each block has 65536 RGB pixels.
+/// Build once per set of supplied inputs. No key material is generated here.
+pub struct Plan {
+    forward: Vec<u32>,
+    backward: Vec<u32>,
+    middle: Vec<u8>,
+    reverse_middle: Vec<u8>,
+    outer: Vec<u8>,
+    reverse_outer: Vec<u8>,
+    a: Vec<u8>,
+    b: Vec<u8>,
+    ai: Vec<u8>,
+    bi: Vec<u8>,
+}
+
+fn invert(table: [u8]) -> Vec<u8> {
+    assert table.len() == 256
+    let inv = Vec.new<u8>()
+    for _ in 0..256 { inv.push(0) }
+    for i in 0..256 { inv[table[i].to_u64()] = i.to_u8() }
+    for i in 0..256 { assert inv[table[i].to_u64()].to_u64() == i }
+    inv
+}
+
+fn source(i: u64, inv: [u8]) -> u64 {
+    let pixel = i / 3
+    let block = (pixel / 65536) * 65536
+    let offset = inv[(pixel >> 8) & 255].to_u64() + 256 * inv[pixel & 255].to_u64()
+    (block + offset) * 3 + i % 3
+}
+
+pub fn prepare(a: [u8], b: [u8], perm: [u32], channels: [u8], final_mask: [u8]) -> Plan {
+    let n = perm.len()
+    assert n > 0 && n % 196608 == 0 && n <= 4294967295
+    assert channels.len() == n && final_mask.len() == n
+    let ai = invert(a)
+    let bi = invert(b)
+    let forward = Vec.with_capacity<u32>(n)
+    let backward = Vec.with_capacity<u32>(n)
+    let middle = Vec.with_capacity<u8>(n)
+    let reverse_middle = Vec.with_capacity<u8>(n)
+    let outer = Vec.with_capacity<u8>(n)
+    let reverse_outer = Vec.with_capacity<u8>(n)
+    for _ in 0..n {
+        backward.push(4294967295)
+        reverse_middle.push(0)
+        reverse_outer.push(0)
+    }
+    for i in 0..n {
+        let m = source(i, bi[..])
+        let p = perm[source(m, ai[..])].to_u64()
+        assert p < n && backward[p] == 4294967295
+        forward.push(p.to_u32())
+        backward[p] = i.to_u32()
+        middle.push(channels[m])
+        reverse_middle[p] = channels[m]
+        outer.push(final_mask[i])
+        reverse_outer[p] = final_mask[i]
+    }
+    let first = Vec.new<u8>()
+    let second = Vec.new<u8>()
+    for i in 0..256 {
+        first.push(a[i])
+        second.push(b[i])
+    }
+    Plan { forward, backward, middle, reverse_middle, outer, reverse_outer, a: first, b: second, ai, bi }
+}
+
+/// All four buffers contain one byte per RGB component. Reuse scratch across frames.
+pub fn encrypt(p: Plan, src: [u8], mask: [u8], mut scratch: [u8], mut dst: [u8]) {
+    let n = p.forward.len()
+    assert src.len() == n && mask.len() == n && scratch.len() == n && dst.len() == n
+    let _ = chain(src, mask, mut scratch, false, 173)
+    let _ = direct(scratch, p.forward[..], p.a[..], p.b[..], p.middle[..], p.outer[..], mut dst, false)
+}
+
+pub fn decrypt(p: Plan, src: [u8], mask: [u8], mut scratch: [u8], mut dst: [u8]) {
+    let n = p.backward.len()
+    assert src.len() == n && mask.len() == n && scratch.len() == n && dst.len() == n
+    let _ = direct(src, p.backward[..], p.bi[..], p.ai[..], p.reverse_middle[..], p.reverse_outer[..], mut scratch, true)
+    let _ = chain(scratch, mask, mut dst, true, 173)
+}
+
+test "reversible RGB frames with supplied masks and nonidentity permutations" {
+    let a = Vec.new<u8>()
+    let b = Vec.new<u8>()
+    for i in 0..256 {
+        a.push(((i*3+7)%256).to_u8())
+        b.push(((i*5+1)%256).to_u8())
+    }
+    for side in [256u64, 512, 1024] {
+        let n = 3*side*side
+        let plain = Vec.with_capacity<u8>(n)
+        let idx = Vec.with_capacity<u32>(n)
+        let mask = Vec.with_capacity<u8>(n)
+        let channels = Vec.with_capacity<u8>(n)
+        let outer = Vec.with_capacity<u8>(n)
+        let scratch = Vec.with_capacity<u8>(n)
+        let cipher = Vec.with_capacity<u8>(n)
+        let recovered = Vec.with_capacity<u8>(n)
+        for i in 0..n {
+            plain.push(((i+i/17)%256).to_u8())
+            idx.push((n-1-i).to_u32())
+            mask.push(((7*i+17)%256).to_u8())
+            channels.push(((3*i+29)%256).to_u8())
+            outer.push(((11*i+13)%256).to_u8())
+            scratch.push(0)
+            cipher.push(0)
+            recovered.push(0)
+        }
+        let plan = prepare(a[..], b[..], idx[..], channels[..], outer[..])
+        encrypt(plan, plain[..], mask[..], mut scratch[..], mut cipher[..])
+        // Check the first bytes against a separate evaluation of the stages.
+        if side == 256 {
+            let expected = [11u8, 231u8, 186u8, 196u8, 64u8, 191u8, 133u8, 201u8, 244u8, 198u8, 50u8, 161u8]
+            for i in 0..expected.len() { assert cipher[i] == expected[i] }
+        }
+        decrypt(plan, cipher[..], mask[..], mut scratch[..], mut recovered[..])
+        for i in 0..n { assert recovered[i] == plain[i] }
+    }
+}

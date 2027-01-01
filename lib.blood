@@ -1,0 +1,148 @@
+namespace bst
+
+pub fn chain(src: [u8], key: [u8], mut dst: [u8], inverse: bool, initial: u8) -> i32 {
+    loop (i: u64 = 0, prev: u8 = initial) {
+        if i == src.len() { break 1 } else {
+            let x = src[i]
+            let k = key[i]
+            let y = if inverse { (x ^ k).wrapping_sub(prev) ^ k } else { (x ^ k).wrapping_add(prev) ^ k }
+            dst[i] = y
+            continue(i + 1, if inverse { x } else { y })
+        }
+    }
+}
+
+fn sub(src: [u8], idx: [u32], boxmap: [u8], mask: [u8], i: u64) -> u32 {
+    let j = idx[i].to_u64()
+    let x = if mask.len() == 0 { src[j] } else { src[j] ^ mask[j] }
+    boxmap[x.to_u64()].to_u32()
+}
+
+// Each group has a common transformed position. Sort the RGB triples within it.
+pub fn stage(src: [u8], idx: [u32], boxmap: [u8], before: [u8], after: [u8], mut dst: [u8], mut tmp: [u32]) -> i32 {
+    let width = tmp.len()
+    for g in 0..(idx.len() / (width * 3)) {
+        let start = g * width * 3
+        for k in 0..width {
+            let i = start + 3 * k
+            let rgb = (sub(src, idx, boxmap, before, i) << 16) | (sub(src, idx, boxmap, before, i + 1) << 8) | sub(src, idx, boxmap, before, i + 2)
+            tmp[k] = rgb
+        }
+        network(mut tmp)
+        for k in 0..width {
+            let i = start + k * 3
+            let v = tmp[k]
+            dst[i] = (v >> 16).to_u8() ^ after[i]
+            dst[i + 1] = ((v >> 8) & 255).to_u8() ^ after[i + 1]
+            dst[i + 2] = (v & 255).to_u8() ^ after[i + 2]
+        }
+    }
+    1
+}
+
+pub fn gather(src: [u8], idx: [u32], mut dst: [u8]) -> i32 {
+    for i in 0..idx.len() {
+        dst[i] = src[idx[i].to_u64()]
+    }
+    1
+}
+
+fn pair(mut x: [u32], i: u64, j: u64) {
+    let a = x[i]
+    let b = x[j]
+    x[i] = if a < b { a } else { b }
+    x[j] = if a < b { b } else { a }
+}
+
+// Batcher odd-even mergesort, specialized to groups of four or sixteen.
+fn network(mut x: [u32]) {
+    pair(mut x, 0, 1)
+    pair(mut x, 2, 3)
+    pair(mut x, 0, 2)
+    pair(mut x, 1, 3)
+    pair(mut x, 1, 2)
+    if x.len() == 16 {
+        pair(mut x, 4, 5)
+        pair(mut x, 6, 7)
+        pair(mut x, 4, 6)
+        pair(mut x, 5, 7)
+        pair(mut x, 5, 6)
+        pair(mut x, 0, 4)
+        pair(mut x, 2, 6)
+        pair(mut x, 2, 4)
+        pair(mut x, 1, 5)
+        pair(mut x, 3, 7)
+        pair(mut x, 3, 5)
+        pair(mut x, 1, 2)
+        pair(mut x, 3, 4)
+        pair(mut x, 5, 6)
+        pair(mut x, 8, 9)
+        pair(mut x, 10, 11)
+        pair(mut x, 8, 10)
+        pair(mut x, 9, 11)
+        pair(mut x, 9, 10)
+        pair(mut x, 12, 13)
+        pair(mut x, 14, 15)
+        pair(mut x, 12, 14)
+        pair(mut x, 13, 15)
+        pair(mut x, 13, 14)
+        pair(mut x, 8, 12)
+        pair(mut x, 10, 14)
+        pair(mut x, 10, 12)
+        pair(mut x, 9, 13)
+        pair(mut x, 11, 15)
+        pair(mut x, 11, 13)
+        pair(mut x, 9, 10)
+        pair(mut x, 11, 12)
+        pair(mut x, 13, 14)
+        pair(mut x, 0, 8)
+        pair(mut x, 4, 12)
+        pair(mut x, 4, 8)
+        pair(mut x, 2, 10)
+        pair(mut x, 6, 14)
+        pair(mut x, 6, 10)
+        pair(mut x, 2, 4)
+        pair(mut x, 6, 8)
+        pair(mut x, 10, 12)
+        pair(mut x, 1, 9)
+        pair(mut x, 5, 13)
+        pair(mut x, 5, 9)
+        pair(mut x, 3, 11)
+        pair(mut x, 7, 15)
+        pair(mut x, 7, 11)
+        pair(mut x, 3, 5)
+        pair(mut x, 7, 9)
+        pair(mut x, 11, 13)
+        pair(mut x, 1, 2)
+        pair(mut x, 3, 4)
+        pair(mut x, 5, 6)
+        pair(mut x, 7, 8)
+        pair(mut x, 9, 10)
+        pair(mut x, 11, 12)
+        pair(mut x, 13, 14)
+    }
+}
+
+test "sorts four and sixteen tied pixels" {
+    for width in [4u64, 16] {
+        let values = Vec.new<u32>()
+        for i in 0..width {
+            values.push((width - i).to_u32())
+        }
+        network(mut values[..])
+        for i in 0..width {
+            assert values[i] == (i + 1).to_u32()
+        }
+    }
+}
+
+// With unique positions both substitutions have a fixed source per output byte.
+pub fn direct(src: [u8], idx: [u32], first: [u8], second: [u8], middle: [u8], outer: [u8], mut dst: [u8], inverse: bool) -> i32 {
+    for i in 0..idx.len() {
+        let x = src[idx[i].to_u64()]
+        let y = first[(if inverse { x ^ outer[i] } else { x }).to_u64()]
+        let z = second[(y ^ middle[i]).to_u64()]
+        dst[i] = if inverse { z } else { z ^ outer[i] }
+    }
+    1
+}
