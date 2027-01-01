@@ -1,0 +1,75 @@
+namespace bst
+
+// Deterministic test fixtures only. Build the plan outside the measured loop.
+fn measure(mut timer: std.perf.Bencher, side: u64, inverse: bool) -> u64 {
+    let n = 3 * side * side
+    let a = Vec.new<u8>()
+    let b = Vec.new<u8>()
+    for i in 0..256 {
+        a.push(((i * 3 + 7) % 256).to_u8())
+        b.push(((i * 5 + 1) % 256).to_u8())
+    }
+    let plain = Vec.with_capacity<u8>(n)
+    let perm = Vec.with_capacity<u32>(n)
+    let mask = Vec.with_capacity<u8>(n)
+    let channels = Vec.with_capacity<u8>(n)
+    let outer = Vec.with_capacity<u8>(n)
+    let scratch = Vec.with_capacity<u8>(n)
+    let cipher = Vec.with_capacity<u8>(n)
+    let recovered = Vec.with_capacity<u8>(n)
+    for i in 0..n {
+        plain.push(((i + i / 17) % 256).to_u8())
+        // 65537 is coprime to all three buffer lengths.
+        perm.push(((i * 65537 + 31) % n).to_u32())
+        mask.push(((7 * i + 17) % 256).to_u8())
+        channels.push(((3 * i + 29) % 256).to_u8())
+        outer.push(((11 * i + 13) % 256).to_u8())
+        scratch.push(0)
+        cipher.push(0)
+        recovered.push(0)
+    }
+    let plan = prepare(a[..], b[..], perm[..], channels[..], outer[..])
+    encrypt(plan, plain[..], mask[..], mut scratch[..], mut cipher[..])
+    let sum: u64 = 0
+    let pos: u64 = 0
+    timer.set_bytes_per_iter(n)
+    while timer.step() {
+        if inverse {
+            decrypt(plan, cipher[..], mask[..], mut scratch[..], mut recovered[..])
+            sum = sum.wrapping_add(recovered[pos].to_u64())
+        } else {
+            encrypt(plan, plain[..], mask[..], mut scratch[..], mut cipher[..])
+            sum = sum.wrapping_add(cipher[pos].to_u64())
+        }
+        pos = (pos + 257) % n
+    }
+    if !inverse {
+        decrypt(plan, cipher[..], mask[..], mut scratch[..], mut recovered[..])
+    }
+    for i in 0..n { assert recovered[i] == plain[i] }
+    sum
+}
+
+pub fn bench_encrypt_256(mut b: std.perf.Bencher) -> u64 {
+    measure(mut b, 256, false)
+}
+
+pub fn bench_decrypt_256(mut b: std.perf.Bencher) -> u64 {
+    measure(mut b, 256, true)
+}
+
+pub fn bench_encrypt_512(mut b: std.perf.Bencher) -> u64 {
+    measure(mut b, 512, false)
+}
+
+pub fn bench_decrypt_512(mut b: std.perf.Bencher) -> u64 {
+    measure(mut b, 512, true)
+}
+
+pub fn bench_encrypt_1024(mut b: std.perf.Bencher) -> u64 {
+    measure(mut b, 1024, false)
+}
+
+pub fn bench_decrypt_1024(mut b: std.perf.Bencher) -> u64 {
+    measure(mut b, 1024, true)
+}
