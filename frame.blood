@@ -1,7 +1,7 @@
 namespace bst
 
 /// Caller supplies two bijections of 0..255, a zero-based byte permutation,
-/// interleaved channel masks and the final mask. Each block has 65536 RGB pixels.
+/// interleaved channel masks and the final mask. A single 64x64 or 128x128 frame or whole 65536-pixel blocks.
 /// Build once per set of supplied inputs. No key material is generated here.
 pub struct Plan {
     forward: Vec<u32>,
@@ -25,16 +25,21 @@ fn invert(table: [u8]) -> Vec<u8> {
     inv
 }
 
-fn source(i: u64, inv: [u8]) -> u64 {
+fn source(i: u64, inv: [u8], n: u64) -> u64 {
     let pixel = i / 3
     let block = (pixel / 65536) * 65536
     let offset = inv[(pixel >> 8) & 255].to_u64() + 256 * inv[pixel & 255].to_u64()
+    // Cycle-walk the inverse permutation until it returns to the frame.
+    // For whole blocks the first position is always in range.
+    while (block + offset) * 3 >= n {
+        offset = inv[(offset >> 8) & 255].to_u64() + 256 * inv[offset & 255].to_u64()
+    }
     (block + offset) * 3 + i % 3
 }
 
 pub fn prepare(a: [u8], b: [u8], perm: [u32], channels: [u8], final_mask: [u8]) -> Plan {
     let n = perm.len()
-    assert n > 0 && n % 196608 == 0 && n <= 4294967295
+    assert n > 0 && (n == 3 * 64 * 64 || n == 3 * 128 * 128 || n % 196608 == 0) && n <= 4294967295
     assert channels.len() == n && final_mask.len() == n
     let ai = invert(a)
     let bi = invert(b)
@@ -50,8 +55,8 @@ pub fn prepare(a: [u8], b: [u8], perm: [u32], channels: [u8], final_mask: [u8]) 
         reverse_outer.push(0)
     }
     for i in 0..n {
-        let m = source(i, bi[..])
-        let p = perm[source(m, ai[..])].to_u64()
+        let m = source(i, bi[..], n)
+        let p = perm[source(m, ai[..], n)].to_u64()
         assert p < n && backward[p] == 4294967295
         forward.push(p.to_u32())
         backward[p] = i.to_u32()
@@ -91,7 +96,7 @@ test "reversible RGB frames with supplied masks and nonidentity permutations" {
         a.push(((i*3+7)%256).to_u8())
         b.push(((i*5+1)%256).to_u8())
     }
-    for side in [256u64, 512, 1024] {
+    for side in [64u64, 128, 256, 512, 1024] {
         let n = 3*side*side
         let plain = Vec.with_capacity<u8>(n)
         let idx = Vec.with_capacity<u32>(n)
@@ -114,6 +119,14 @@ test "reversible RGB frames with supplied masks and nonidentity permutations" {
         let plan = prepare(a[..], b[..], idx[..], channels[..], outer[..])
         encrypt(plan, plain[..], mask[..], mut scratch[..], mut cipher[..])
         // Check the first bytes against a separate evaluation of the stages.
+        if side == 64 {
+            let expected = [173u8, 88u8, 58u8, 23u8, 147u8, 8u8, 136u8, 103u8, 47u8, 128u8, 68u8, 199u8]
+            for i in 0..expected.len() { assert cipher[i] == expected[i] }
+        }
+        if side == 128 {
+            let expected = [15u8, 74u8, 152u8, 119u8, 219u8, 104u8, 141u8, 85u8, 150u8, 7u8, 138u8, 204u8]
+            for i in 0..expected.len() { assert cipher[i] == expected[i] }
+        }
         if side == 256 {
             let expected = [11u8, 231u8, 186u8, 196u8, 64u8, 191u8, 133u8, 201u8, 244u8, 198u8, 50u8, 161u8]
             for i in 0..expected.len() { assert cipher[i] == expected[i] }

@@ -19,7 +19,7 @@ fn measure(mut timer: std.perf.Bencher, side: u64, inverse: bool) -> u64 {
     let recovered = Vec.with_capacity<u8>(n)
     for i in 0..n {
         plain.push(((i + i / 17) % 256).to_u8())
-        // 65537 is coprime to all three buffer lengths.
+        // 65537 is coprime to all five buffer lengths.
         perm.push(((i * 65537 + 31) % n).to_u32())
         mask.push(((7 * i + 17) % 256).to_u8())
         channels.push(((3 * i + 29) % 256).to_u8())
@@ -48,6 +48,22 @@ fn measure(mut timer: std.perf.Bencher, side: u64, inverse: bool) -> u64 {
     }
     for i in 0..n { assert recovered[i] == plain[i] }
     sum
+}
+
+pub fn bench_encrypt_64(mut b: std.perf.Bencher) -> u64 {
+    measure(mut b, 64, false)
+}
+
+pub fn bench_decrypt_64(mut b: std.perf.Bencher) -> u64 {
+    measure(mut b, 64, true)
+}
+
+pub fn bench_encrypt_128(mut b: std.perf.Bencher) -> u64 {
+    measure(mut b, 128, false)
+}
+
+pub fn bench_decrypt_128(mut b: std.perf.Bencher) -> u64 {
+    measure(mut b, 128, true)
 }
 
 pub fn bench_encrypt_256(mut b: std.perf.Bencher) -> u64 {
